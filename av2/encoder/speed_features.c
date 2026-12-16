@@ -368,6 +368,11 @@ static void set_good_speed_feature_framesize_dependent(
   // WARPMV+MVD and fine-precision WARP_NEWMV costs large BD-rate loss for
   // negligible speedup.
   if (cpi->oxcf.mode == GOOD && speed >= 8 && is_720p_or_larger) {
+    if (!cpi->oxcf.enable_low_complexity_decode && av2_is_strong_scc(cpi)) {
+      sf->part_sf.dry_pass_simple_motion_search_split = 1;
+      sf->part_sf.wet_pass_keep_skip_none_min_side = is_4k_or_larger ? 128 : 8;
+      sf->inter_sf.inter_cand_gate_level = frame_is_boosted(cpi) ? 3 : 4;
+    }
     if (!av2_is_strong_scc(cpi)) {
       sf->part_sf.default_min_partition_size = BLOCK_8X8;
       sf->part_sf.dry_pass_simple_motion_search_split = 1;
@@ -1236,12 +1241,49 @@ static void set_good_speed_features_framesize_independent(
         sf->lpf_sf.disable_ccso_frame = 1;
       }
     }
+    if (!cpi->oxcf.enable_low_complexity_decode && is_scc_any && is_kf) {
+      sf->rt_sf.prune_intrabc_on_keyframe = 1;
+    }
+    if (!cpi->oxcf.enable_low_complexity_decode && is_scc_strict) {
+      sf->intra_sf.prune_palette_search_level = 2;
+      sf->part_sf.sms_unified_prune_vert = 1;
+      sf->part_sf.sms_unified_prune_horz = 1;
+    }
     if (!cpi->oxcf.enable_low_complexity_decode && !is_720p_or_larger &&
         !boosted && !is_scc_strict) {
       sf->mv_sf.subpel_search_method =
           (is_leaf || cm->current_frame.pyramid_level >= 3)
               ? SUBPEL_TREE_PRUNED_EVENMORE
               : SUBPEL_TREE_PRUNED_MORE;
+    }
+    if (!cpi->oxcf.enable_low_complexity_decode && is_scc_strict && !is_kf) {
+      if (!boosted) {
+        sf->rd_sf.perform_coeff_opt = 6;
+        sf->rd_sf.perform_coeff_opt_based_on_satd = 2;
+      }
+      sf->tx_sf.tx_type_search.prune_2d_txfm_mode =
+          boosted ? TX_TYPE_PRUNE_3 : TX_TYPE_PRUNE_4;
+      sf->inter_sf.prune_comp_type_by_model_rd = 1;
+      if (boosted) sf->inter_sf.txfm_rd_gate_level = 2;
+    }
+    if (!cpi->oxcf.enable_low_complexity_decode && is_scc_strict) {
+      if (!boosted) sf->lpf_sf.gdf_prune_qp_cands = 2;
+      sf->lpf_sf.ccso_terminate_search_luma_pass_count = 1;
+      sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 2;
+      if (is_leaf && !boosted) {
+        sf->lpf_sf.disable_lr_frame = 1;
+        sf->lpf_sf.disable_ccso_frame = 1;
+      }
+    }
+    if (!cpi->oxcf.enable_low_complexity_decode && is_scc_strict && !is_kf) {
+      sf->inter_sf.selective_ref_frame = 3;
+      sf->inter_sf.reduce_comp_refs = boosted ? 2 : 1;
+      sf->winner_mode_sf.motion_mode_for_winner_cand = boosted ? 2 : 1;
+      if (!boosted) sf->inter_sf.prune_subblock_ref_frames = 2;
+    }
+    if (!cpi->oxcf.enable_low_complexity_decode && is_scc_strict && !is_kf &&
+        !boosted) {
+      sf->tx_sf.enable_tx_partition = false;
     }
     sf->gm_sf.max_ref_frames = 0;
   }
@@ -3174,6 +3216,20 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   }
 
   if (cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
+      speed >= 8 && !frame_is_intra_only(cm) && av2_is_strong_scc(cpi)) {
+    const int is_leaf =
+        (cpi->gf_group.update_type[cpi->gf_group.index] == LF_UPDATE);
+    if (!boosted) {
+      sf->part_sf.simple_motion_search_split = 2;
+      sf->part_sf.simple_motion_search_early_term_none = 1;
+      if (!is_720p_or_larger) sf->part_sf.prune_rect_with_split_depth = 4;
+    }
+    if (is_720p_or_larger && !boosted && is_leaf) {
+      sf->part_sf.default_min_partition_size = BLOCK_8X8;
+    }
+  }
+
+  if (cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
       speed >= 8 && !frame_is_intra_only(cm) && !is_720p_or_larger &&
       !boosted && !av2_is_strong_scc(cpi)) {
     sf->tx_sf.use_largest_tx_size_for_small_bsize = true;
@@ -3199,7 +3255,8 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       sf->mv_sf.fast_mv_search = 0;
       sf->mv_sf.search_method = NSTEP;
     }
-    if (!is_2160p_or_larger && is_scc_strong && (boosted || pyr <= 3)) {
+    if (!is_2160p_or_larger && is_scc_strong && (boosted || pyr <= 3) &&
+        !(speed >= 8 && !cpi->oxcf.enable_low_complexity_decode)) {
       sf->mv_sf.newmv_drl_search_limit = 2;
     }
     if (is_2160p_or_larger &&
@@ -3213,7 +3270,8 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
           (is_720p_or_larger || !cpi->oxcf.enable_low_complexity_decode))) {
       sf->part_sf.prune_inter_modes_by_none_part = 0;
     }
-    if (is_scc_strong && (frame_is_intra_only(cm) || boosted)) {
+    if (is_scc_strong && (frame_is_intra_only(cm) || boosted) &&
+        !(speed >= 8 && !cpi->oxcf.enable_low_complexity_decode)) {
       sf->mv_sf.intrabc_mesh_patterns[0] = (MESH_PATTERN){ 32, 1 };
       sf->mv_sf.intrabc_mesh_patterns[1] = (MESH_PATTERN){ 32, 1 };
       sf->mv_sf.intrabc_mesh_patterns[2] = (MESH_PATTERN){ 0, 0 };
