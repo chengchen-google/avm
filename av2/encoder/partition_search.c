@@ -675,6 +675,22 @@ static void pick_sb_modes(AV2_COMP *const cpi, ThreadData *td,
 
   // Own the per-block two-pass flags here so every caller is covered.
   av2_set_two_pass_flags(cpi, x, multi_pass_mode, part_search_state);
+  if (cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
+      cpi->oxcf.speed >= 8 && !frame_is_intra_only(&cpi->common)) {
+    if (x->apply_dry_pass_shortcuts) {
+      x->inter_mode_prune_top = 1;
+    }
+    if (x->may_consume_dry_pass_info && part_search_state &&
+        part_search_state->forced_partition != PARTITION_INVALID) {
+      x->intra_mode_prune_top = 1;
+      x->inter_mode_prune_top =
+          frame_is_kf_gf_arf(cpi)
+              ? 3
+              : ((cpi->gf_group.update_type[cpi->gf_group.index] == LF_UPDATE)
+                     ? 1
+                     : 2);
+    }
+  }
 
   AV2_COMMON *const cm = &cpi->common;
   const int num_planes = av2_num_planes(cm);
@@ -6464,8 +6480,9 @@ bool av2_rd_pick_partition(
         *rd_cost = pc_tree->rd_cost;
         assert(bsize != cm->sb_size);
         if (bsize == cm->sb_size) {
-          avm_internal_error(&cpi->common.error, AVM_CODEC_ERROR,
-                             "Superblock is already coded?");
+          avm_internal_error(
+              xd->error_info ? xd->error_info : &cpi->common.error,
+              AVM_CODEC_ERROR, "Superblock is already coded?");
         }
 
         if (!pc_tree->is_last_subblock) {
@@ -6794,7 +6811,7 @@ BEGIN_PARTITION_SEARCH:
        ((frame_is_intra_only(cm) && pc_tree->region_type == INTRA_REGION)))) {
     if (x->must_find_valid_partition) {
       avm_internal_error(
-          &cpi->common.error, AVM_CODEC_ERROR,
+          xd->error_info ? xd->error_info : &cpi->common.error, AVM_CODEC_ERROR,
           "The same superblock is recoded twice. Infinite loop detected?");
     }
     // Did not find a valid partition, go back and search again, with less
